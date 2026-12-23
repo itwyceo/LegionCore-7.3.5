@@ -344,14 +344,21 @@ bool WorldSession::Update(uint32 diff, Map* map)
                             break;
                         }
 
-                        // skip STATUS_LOGGEDIN opcode unexpected errors if player logout sometime ago - this can be network lag delayed packets
-                        //! If player didn't log out a while ago, it means packets are being sent while the server does not recognize
-                        //! the client to be in world yet. We will re-add the packets to the bottom of the queue and process them later.
-                        if (!m_playerRecentlyLogout)
+                        // While the character is loading or logging out, the client can already
+                        // send STATUS_LOGGEDIN queries (NPC/quest tooltips, addons). Defer them
+                        // until _player is available instead of logging an error.
+                        if (PlayerLoading() || m_playerLogout)
                         {
                             requeuePackets.push_back(packet);
                             deletePacket = false;
-                            TC_LOG_ERROR("network", "Re-enqueueing packet with opcode %s with with status STATUS_LOGGEDIN. Player is currently not in world yet.", GetOpcodeNameForLogging(opcode).c_str());
+                            TC_LOG_DEBUG("network", "Deferring packet with opcode %s until player is in world.", GetOpcodeNameForLogging(opcode).c_str());
+                        }
+                        // Delayed packets from a recent logout are dropped as before.
+                        else if (!m_playerRecentlyLogout)
+                        {
+                            // No player and no login/logout in progress: drop instead of
+                            // requeueing forever (which would spam the log every Update).
+                            TC_LOG_WARN("network", "Dropping packet with opcode %s with status STATUS_LOGGEDIN. Player is currently not in world yet.", GetOpcodeNameForLogging(opcode).c_str());
                         }
                     }
                     else if (_player->IsInWorld())
