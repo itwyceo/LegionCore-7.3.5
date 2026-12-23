@@ -557,6 +557,9 @@ void WorldSession::HandleCharCreateOpcode(WorldPackets::Character::CreateChar& c
 
 void WorldSession::HandleCharDeleteOpcode(WorldPackets::Character::DeleteChar& charDelete)
 {
+    if (_player || PlayerLoading())
+        return;
+
     if (ObjectAccessor::FindPlayer(charDelete.Guid))
         return;
 
@@ -600,7 +603,7 @@ void WorldSession::HandleCharDeleteOpcode(WorldPackets::Character::DeleteChar& c
             sLog->outCharDump(dump.c_str(), GetAccountId(), charDelete.Guid.GetCounter(), name.c_str());
     }
 
-    sGuildFinderMgr->RemoveMembershipRequest(charDelete.Guid, ObjectGuid::Create<HighGuid::Guild>(guildId));
+    sGuildFinderMgr->RemoveAllMembershipRequestsFromPlayer(charDelete.Guid);
     Player::DeleteFromDB(charDelete.Guid, GetAccountId());
     sWorld->DeleteCharName(name);
 

@@ -17,6 +17,7 @@
  */
 
 #include "Player.h"
+#include "CalendarMgr.h"
 #include "ProtectorateDemolition.h"
 #include "IronApproachQuest.h"
 #include "BlackMarketeering.h"
@@ -7464,9 +7465,18 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
     uint32 charDelete_method = sWorld->getIntConfig(CONFIG_CHARDELETE_METHOD);
     uint32 charDelete_minLvl = sWorld->getIntConfig(CONFIG_CHARDELETE_MIN_LEVEL);
 
+    // Query level directly from DB (GetLevelFromDB uses memory cache which may be stale)
+    uint32 charLevel = 0;
+    {
+        CharacterDatabasePreparedStatement* lvlStmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_LEVEL);
+        lvlStmt->setUInt64(0, playerguid.GetCounter());
+        if (PreparedQueryResult lvlResult = CharacterDatabase.Query(lvlStmt))
+            charLevel = lvlResult->Fetch()[0].GetUInt8();
+    }
+
     // if we want to finally delete the character or the character does not meet the level requirement,
     // we set it to mode CHAR_DELETE_REMOVE
-    if (deleteFinally || Player::GetLevelFromDB(playerguid) < charDelete_minLvl)
+    if (deleteFinally || charLevel < charDelete_minLvl)
         charDelete_method = CHAR_DELETE_REMOVE;
 
     ObjectGuid::LowType guid = playerguid.GetCounter();
@@ -7497,6 +7507,9 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
         // Completely remove from the database
         case CHAR_DELETE_REMOVE:
         {
+            // the events and invites of a character deleted for good, without mail to anyone
+            sCalendarMgr->RemoveAllPlayerEventsAndInvites(playerguid);
+
             CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_COD_ITEM_MAIL);
@@ -7682,9 +7695,9 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_GEMS_BY_OWNER);
-            stmt->setUInt64(0, guid);
-            trans->Append(stmt);
+            // not the gems of items listed at the auction house: their buyer gets them (see below)
+            trans->PAppend("DELETE t FROM item_instance_gems t JOIN item_instance ii ON t.itemGuid = ii.guid WHERE ii.owner_guid = " UI64FMTD
+                " AND ii.guid NOT IN (SELECT itemguid FROM auctionhouse)", guid);
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_REPUTATION);
             stmt->setUInt64(0, guid);
@@ -7706,7 +7719,35 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+            // The items went through CHAR_DEL_ITEM_INSTANCE, whose key is an item guid: it erased
+            // whichever item carried the character's number and left the character's own items.
+            // The tables that join on item_instance go first. Items listed at the auction house keep
+            // their seller as owner until sold, and must survive for their buyer.
+            for (char const* itemTable : { "item_instance_transmog", "item_instance_artifact", "item_instance_artifact_powers", "item_instance_modifiers" })
+                trans->PAppend("DELETE t FROM %s t JOIN item_instance ii ON t.itemGuid = ii.guid WHERE ii.owner_guid = " UI64FMTD
+                    " AND ii.guid NOT IN (SELECT itemguid FROM auctionhouse)", itemTable, guid);
+            trans->PAppend("DELETE FROM item_instance_relics WHERE char_guid = " UI64FMTD " AND itemGuid NOT IN (SELECT itemguid FROM auctionhouse)", guid);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            // tables no statement above cleans: a later character reusing this guid would inherit them
+            for (char const* table : { "character_currency", "character_pvp_talent", "character_queststatus_weekly",
+                "character_queststatus_seasonal", "character_queststatus_world", "character_archaeology",
+                "character_cuf_profiles", "character_transmog_outfits", "character_honor", "character_stat_kill_creature",
+                "character_visuals", "character_loot_cooldown", "character_lfg_cooldown", "character_rates",
+                "character_archaeology_finds", "character_battleground_random", "character_army_training_info",
+                "character_custom_event_reapeter" })
+                trans->PAppend("DELETE FROM %s WHERE guid = " UI64FMTD, table, guid);
+            trans->PAppend("DELETE FROM character_void_storage WHERE playerGuid = " UI64FMTD, guid);
+            trans->PAppend("DELETE FROM character_reward WHERE owner_guid = " UI64FMTD, guid);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_PLAYER_KILL);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHALLENGE_OPLOTE_LOOT_BY_GUID);
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
@@ -7738,7 +7779,7 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
-            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_ACHIEVEMENTS);
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHAR_ACHIEVEMENT_PROGRESS);
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
@@ -7800,6 +7841,14 @@ void Player::DeleteFromDB(ObjectGuid playerguid, uint32 accountId, bool updateRe
             trans->Append(stmt);
 
             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_CHALLENGE_MEMBER);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_REFUND_INSTANCE_BY_OWNER);
+            stmt->setUInt64(0, guid);
+            trans->Append(stmt);
+
+            stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_LFG_DATA);
             stmt->setUInt64(0, guid);
             trans->Append(stmt);
 
